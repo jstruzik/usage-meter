@@ -1,1 +1,1 @@
-{"name": "usage-meter", "version": "0.3.0", "description": "Shows session cost above the prompt, with the monthly budget left on budget plans or 5-hour and weekly use on subscriptions", "license": "MIT", "icon": "./.claude-plugin/icon.png", "author": {"name": "James Blair"}}
+{"name": "usage-meter", "version": "0.4.0", "description": "Shows session cost and prompt cache state above the prompt, with the monthly budget left on budget plans or 5-hour and weekly use on subscriptions", "license": "MIT", "icon": "./.claude-plugin/icon.png", "author": {"name": "James Blair"}}

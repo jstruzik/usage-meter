@@ -145,13 +145,13 @@ test('the band shows session and month with a slim bar on desktop', async ($, on
   expect(cost.props.color).toBeUndefined()
   expect(await ui.find({ type: 'Text', text: /session|API/ })).toBeUndefined()
   // The bar's label is a month's name, not the word "month"
-  expect(await ui.find({ type: 'Text', text: /^(January|February|March|April|May|June|July|August|September|October|November|December)$/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /^(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)$/ })).toBeDefined()
   expect(await ui.find({ type: 'Text', text: 'month' })).toBeUndefined()
   // A slim bar of two Boxes, filled to the month's percent
   const fill: any = (await ui.findAll({ type: 'Box' })).find((b: any) => b.props?.width === '25%')
   expect(fill).toBeDefined()
   expect(fill.props.backgroundColor).toBe('suggestion')
-  expect(await ui.find({ type: 'Text', text: '$559.41 left of $750.00' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /^\$559\.41 left of \$750$/ })).toBeDefined()
   // No text-drawn meter any more
   expect(await ui.find({ type: 'Text', text: /[█░]/ })).toBeUndefined()
 })
@@ -184,9 +184,9 @@ test('the band adds a short pace and date, in yellow when the budget runs out ea
   expect(tail).toBeDefined()
   expect(tail.props.color).toBe('yellow')
   // The bar sits in the middle column, between two sides that grow alike, and the rate in the right one
-  expect(await ui.find({ key: "middle", text: /\$559\.41 left of \$750\.00/ })).toBeDefined()
-  // On Oct 5 the bar's label is October
-  expect(await ui.find({ key: 'middle', text: /^October/ })).toBeDefined()
+  expect(await ui.find({ key: "middle", text: /\$559\.41 left of \$750$/ })).toBeDefined()
+  // On Oct 5 the bar's label is Oct
+  expect(await ui.find({ key: 'middle', text: /^Oct(?!ober)/ })).toBeDefined()
   expect(await ui.find({ key: 'right', text: /runs out/ })).toBeDefined()
   const sides: any[] = (await ui.findAll({ type: 'Box' })).filter((b: any) => b.props?.flexGrow === 1 && b.props?.width === 0)
   expect(sides.length).toBe(2)
@@ -257,8 +257,91 @@ test('when the app tool is not connected at startup the month shows within a min
   on('mcp.call', () => (connected ? { value: APP } : { deny: 'not connected' }))
   await $.session.start({ surface: 'desktop', isInteractive: true, cwd: '/w' })
   const ui = await $.ui.mount(BAND)
-  expect(await ui.find({ type: 'Text', text: '$559.41 left of $750.00' })).toBeUndefined()
+  expect(await ui.find({ type: 'Text', text: '$559.41 left of $750' })).toBeUndefined()
   connected = true
   await clock.advance(10 * 1000 + 10)
-  expect(await ui.find({ type: 'Text', text: '$559.41 left of $750.00' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /^\$559\.41 left of \$750$/ })).toBeDefined()
+})
+
+// A month's budget of `limit` with `spent` of it used, as the app reports them
+function budgetWorld(on: any, spent: string, limit: string, percent: number) {
+  mock.clock(on, { now: NOW })
+  on('command.register', () => ({ value: undefined })); on('session.start', () => ({ cwd: '/w' })); on('session.measure', () => ({ changed: [] }))
+  on('ui.render', () => ({ type: 'Text', props: {}, children: [''] })); on('ui.status', () => ({ value: undefined })); on('ui.toast', () => ({ value: undefined }))
+  on('session.usage', () => ({ value: { startedAt: 0, context: {}, rateLimits: [], cost: { usd: 1.234 } } }))
+  on('mcp.call', () => ({ value: { isError: false, content: [{ type: 'text', text: JSON.stringify({ plan: { extraUsage: { enabled: true, percentUsed: percent, spent, monthlyLimit: limit, currency: 'USD' } } }) }] } }))
+}
+
+test('a limit in round thousands is shortened to k, what is left kept to the cent', async ($, on) => {
+  budgetWorld(on, '250.00', '3000.00', 8)
+  await $.session.start({ surface: 'desktop', isInteractive: true, cwd: '/w' })
+  const ui = await $.ui.mount(BAND)
+  expect(await ui.find({ type: 'Text', text: /^\$2,750\.00 left of \$3k$/ })).toBeDefined()
+})
+
+test('a limit between thousands keeps the part that matters', async ($, on) => {
+  budgetWorld(on, '1234.56', '1500.00', 82)
+  await $.session.start({ surface: 'desktop', isInteractive: true, cwd: '/w' })
+  const ui = await $.ui.mount(BAND)
+  expect(await ui.find({ type: 'Text', text: /^\$265\.44 left of \$1\.5k$/ })).toBeDefined()
+})
+
+test('a limit with cents keeps them', async ($, on) => {
+  budgetWorld(on, '10.00', '99.50', 10)
+  await $.session.start({ surface: 'desktop', isInteractive: true, cwd: '/w' })
+  const ui = await $.ui.mount(BAND)
+  expect(await ui.find({ type: 'Text', text: /^\$89\.50 left of \$99\.50$/ })).toBeDefined()
+})
+
+test('the session cost sits in a box that does not shrink, so what follows it is cut first', async ($, on) => {
+  stubs(on, APP)
+  await $.session.start({ surface: 'desktop', isInteractive: true, cwd: '/w' })
+  const ui = await $.ui.mount(BAND)
+  const cost: any = await ui.find({ type: 'Box', key: 'cost', text: '$1.23' })
+  expect(cost).toBeDefined()
+  expect(cost.props.flexShrink).toBe(0)
+})
+
+test("the session cost is drawn while the app's usage tool is still answering", async ($, on) => {
+  const clock = mock.clock(on)
+  on('session.start', () => ({ cwd: '/w' })); on('session.measure', () => ({ changed: [] }))
+  on('ui.render', () => ({ type: 'Text', props: {}, children: [''] })); on('ui.status', () => ({ value: undefined })); on('ui.toast', () => ({ value: undefined }))
+  on('session.usage', () => ({ value: { startedAt: 0, context: { window: 200000 }, rateLimits: [], cost: { usd: 1.234 } } }))
+  // The app's tool takes five seconds to answer
+  on('mcp.call', async () => { await clock.sleep(5000); return { value: APP } })
+  const starting = $.session.start({ surface: 'desktop', isInteractive: true, cwd: '/w' })
+  await clock.settle()
+  const ui = await $.ui.mount(BAND)
+  expect(await ui.find({ type: 'Text', text: '$1.23' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /left of/ })).toBeUndefined()
+  await clock.advance(5000)
+  await starting
+  expect(await ui.find({ type: 'Text', text: /^\$559\.41 left of \$750$/ })).toBeDefined()
+})
+
+test('when the app tool connects a moment after startup the month shows within two seconds', async ($, on) => {
+  const clock = mock.clock(on)
+  let connected = false
+  on('session.start', () => ({ cwd: '/w' })); on('session.measure', () => ({ changed: [] }))
+  on('ui.render', () => ({ type: 'Text', props: {}, children: [''] })); on('ui.status', () => ({ value: undefined })); on('ui.toast', () => ({ value: undefined }))
+  on('session.usage', () => ({ value: { startedAt: 0, context: { window: 200000 }, rateLimits: [], cost: { usd: 1.234 } } }))
+  on('mcp.call', () => (connected ? { value: APP } : { deny: 'not connected' }))
+  await $.session.start({ surface: 'desktop', isInteractive: true, cwd: '/w' })
+  const ui = await $.ui.mount(BAND)
+  connected = true
+  await clock.advance(2000)
+  expect(await ui.find({ type: 'Text', text: /^\$559\.41 left of \$750$/ })).toBeDefined()
+})
+
+test('the app tool is asked about ten times in the first minute and then left to the five-minute refresh', async ($, on) => {
+  const clock = mock.clock(on)
+  let calls = 0
+  on('session.start', () => ({ cwd: '/w' })); on('session.measure', () => ({ changed: [] }))
+  on('ui.render', () => ({ type: 'Text', props: {}, children: [''] })); on('ui.status', () => ({ value: undefined })); on('ui.toast', () => ({ value: undefined }))
+  on('session.usage', () => ({ value: { startedAt: 0, context: { window: 200000 }, rateLimits: [], cost: { usd: 1.234 } } }))
+  on('mcp.call', () => { calls++; return { deny: 'not connected' } })
+  await $.session.start({ surface: 'desktop', isInteractive: true, cwd: '/w' })
+  await clock.advance(4 * 60 * 1000)
+  expect(calls).toBeGreaterThan(5)
+  expect(calls).toBeLessThan(12)
 })

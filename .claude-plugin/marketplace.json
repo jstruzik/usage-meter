@@ -8,7 +8,7 @@
     {
       "name": "usage-meter",
       "source": "./",
-      "description": "Shows session cost above the prompt, with the monthly budget left on budget plans or 5-hour and weekly use on subscriptions"
+      "description": "Shows session cost and prompt cache state above the prompt, with the monthly budget left on budget plans or 5-hour and weekly use on subscriptions"
     }
   ]
 }

@@ -4,8 +4,11 @@
 
 A Claude Code mod that shows your usage in a row above the prompt. What it shows depends on your plan.
 
+> This is a fork of [blairj09/usage-meter](https://github.com/blairj09/usage-meter). It adds the prompt cache reading, a shorter budget bar and a quicker start.
+
 - **Session cost** at the left: what the current session has cost so far.
-- **On a budget plan** (a monthly extra-usage limit, as on Enterprise): a slim bar for the month and how much of the budget is left (block characters in a terminal).
+- **Prompt cache** beside it: `● cache 47m` while the main conversation's cache entry is warm, with the time left before it lapses (five minutes or an hour, whichever the API reported). It turns yellow in the last fifth of that time, then reads `○ cache cold · 84k to re-cache`: the tokens your next message will pay to write again. The reading is saved per session, so a session you open again shows it before you send anything. Subagents have caches of their own and are not counted.
+- **On a budget plan** (a monthly extra-usage limit, as on Enterprise): a slim bar for the month and how much of the budget is left, as `Nov ▬▬ $463.60 left of $750` (block characters in a terminal).
   - **Forecast** at the right edge: the daily rate over the last 7 days (or the month so far). If the budget will run out before the month ends, it adds that date (`$42/day · runs out Nov 24`). The bar and forecast turn yellow, then red, as that date gets closer.
   - A **toast** the first time the month's usage crosses 50%, 75% and 90%, once per month across all your sessions.
 - **On a subscription** (Pro or Max): two bars, the current 5-hour session in the middle and the week at the right edge. Each bar turns yellow at 75% and red at 90%. The session cost reads `at API rates`, in fainter text, since a subscription is not billed by the token.
@@ -19,7 +22,7 @@ A Claude Code mod that shows your usage in a row above the prompt. What it shows
 At the prompt of a Claude Code terminal session:
 
 ```
-/plugin install usage-meter --marketplace blairj09/usage-meter
+/plugin install usage-meter --marketplace jstruzik/usage-meter
 ```
 
 Answer `y` to add the marketplace, then press Enter to install at the user scope.
@@ -27,10 +30,10 @@ Answer `y` to add the marketplace, then press Enter to install at the user scope
 From a shell:
 
 ```bash
-claude plugin install usage-meter --marketplace blairj09/usage-meter
+claude plugin install usage-meter --marketplace jstruzik/usage-meter
 ```
 
-In the desktop app, where `/plugin` does not run: click **+** next to the prompt box, then **Plugins** → **Add marketplace** with `blairj09/usage-meter`, then **Add plugin**.
+In the desktop app, where `/plugin` does not run: click **+** next to the prompt box, then **Plugins** → **Add marketplace** with `jstruzik/usage-meter`, then **Add plugin**.
 
 A mod installed at the user scope from a terminal also loads in the desktop app's Code tab.
 

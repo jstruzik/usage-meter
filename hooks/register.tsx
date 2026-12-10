@@ -1,4 +1,4 @@
-import type { Register } from 'claude-code'
+import type { Register, TurnUsage } from 'claude-code'
 
 // What the desktop app's usage card reports: plan limits and, on Enterprise, the monthly extra-usage budget
 type Plan = {
@@ -36,8 +36,70 @@ type Band = {
 }
 let band: Band | null = null
 
+// The main conversation's prompt cache, as its last answered request left it. A subagent's requests have a cache of their own.
+type Cache = {
+  // When that request was sent: the moment the entry's lifetime counts from
+  at: number
+  // How long the entry lasts, five minutes or an hour
+  ttlMs: number
+  // The prompt tokens the next request re-sends, which it writes afresh once the entry has lapsed
+  tokens: number
+}
+let cache: Cache | null = null
+let cacheTicker: { cancel: () => void } | null = null
+const CACHE_TICK = 15 * 1000
+// The reading is saved in $.store under the session's id, so a session opened again shows it before its first request
+const cacheKey = async ($: any) => `cache:${await $.session.id()}`
+const CACHES_KEPT = 200
+const isCache = (v: any): v is Cache => !!v && [v.at, v.ttlMs, v.tokens].every(n => typeof n === 'number' && Number.isFinite(n))
+
+// What a response's usage says of the cache. Null when it neither read nor wrote: caching is off, and there is nothing to time.
+// A write names its lifetime, the shorter when it wrote both; a write that names none is priced as five minutes; a read renews the last write's.
+// An engine older than the lifetime split reports neither part, and its types do not have them: every write then counts as five minutes.
+function cacheAfter(u: TurnUsage & { ephemeral_5m_input_tokens?: number; ephemeral_1h_input_tokens?: number }, at: number, before: Cache | null): Cache | null {
+  const read = u.cache_read_input_tokens
+  const wrote = u.cache_creation_input_tokens
+  if (read + wrote <= 0) return null
+  const isHour = wrote > 0 ? (u.ephemeral_1h_input_tokens ?? 0) > 0 && !((u.ephemeral_5m_input_tokens ?? 0) > 0) : before?.ttlMs === HOUR
+  return { at, ttlMs: isHour ? HOUR : 5 * 60 * 1000, tokens: u.input_tokens + read + wrote + u.output_tokens }
+}
+
+const fmtTokens = (n: number) => (n >= 1e6 ? `${(n / 1e6).toFixed(1)}M` : n >= 1000 ? `${Math.round(n / 1000)}k` : String(n))
+
+// The band's cache segment: "● cache 47m" while the entry lives, yellow in its last fifth, then "○ cache cold · 84k to re-cache"
+function cacheSegment(c: Cache, now: number): { text: string; isLate: boolean } {
+  const left = c.at + c.ttlMs - now
+  if (left <= 0) return { text: `○ cache cold${c.tokens > 0 ? ` · ${fmtTokens(c.tokens)} to re-cache` : ''}`, isLate: false }
+  return { text: `● cache ${left < 60 * 1000 ? '<1m' : `${Math.floor(left / (60 * 1000))}m`}`, isLate: left <= c.ttlMs / 5 }
+}
+
+// While the entry lives the countdown moves with no turn to redraw it: tick until it has been drawn cold
+function tickCache($: any) {
+  if (!cache || cacheTicker) return
+  cacheTicker = $.clock.every(CACHE_TICK, async () => {
+    $.ui.invalidate('ui.render')
+    if (!cache || (await $.clock.now()) >= cache.at + cache.ttlMs) { cacheTicker?.cancel(); cacheTicker = null }
+  })
+}
+
+// At the start of a session: take up the reading its last request left, and drop the oldest readings past the number kept
+async function restoreCache($: any) {
+  const key = await cacheKey($)
+  const saved = await $.store.get(key)
+  if (!cache && isCache(saved)) { cache = { at: saved.at, ttlMs: saved.ttlMs, tokens: saved.tokens }; tickCache($) }
+  const kept = ((await $.store.keys()) as string[]).filter(k => k.startsWith('cache:') && k !== key)
+  for (const old of kept.slice(0, Math.max(0, kept.length - CACHES_KEPT))) await $.store.delete(old)
+}
+
 const money = (v: string | number | undefined, cur = 'USD', digits = 2) =>
   v === undefined ? '?' : (cur === 'USD' ? '$' : cur + ' ') + Number(v).toLocaleString('en-US', { minimumFractionDigits: digits, maximumFractionDigits: digits })
+// The limit as the band draws it, as short as it can be said exactly: "$2k", "$1.5k", "$750", and "$99.50" when it has cents
+const moneyShort = (v: string | number | undefined, cur = 'USD') => {
+  const n = Number(v)
+  if (v === undefined || !Number.isFinite(n) || !Number.isInteger(n)) return money(v, cur)
+  if (n >= 1000 && n % 10 === 0) return (cur === 'USD' ? '$' : cur + ' ') + (n / 1000).toLocaleString('en-US', { maximumFractionDigits: 2 }) + 'k'
+  return money(n, cur, 0)
+}
 const winName = (w: { name?: string; kind?: string; label?: string }) => w.label ?? w.name ?? ({ five_hour: '5h', seven_day: '7d', spend_limit: 'spend' } as Record<string, string>)[w.kind ?? ''] ?? w.kind ?? 'limit'
 
 type Window = NonNullable<Plan['windows']>[number]
@@ -119,9 +181,9 @@ async function maybeToast($: any, x: NonNullable<Plan['extraUsage']>, cycleStart
   $.ui.toast(`Extra usage is at ${pct}% of this month's ${money(x.monthlyLimit, x.currency)}`, { timeoutMs: 8000 })
 }
 
-// Resolves whether the app's usage tool answered
-async function refresh($: any): Promise<boolean> {
-  const app = await appPlan($)
+// Resolves whether the app's usage tool answered. Without `withApp` it is not asked: the band is drawn from what the session itself knows.
+async function refresh($: any, withApp = true): Promise<boolean> {
+  const app = withApp ? await appPlan($) : null
   const s = await sessionPlan($)
   const x = app?.extraUsage
   // The app's windows, then the ones the session's last response reported (in a terminal the app's tool is not there).
@@ -154,9 +216,9 @@ async function refresh($: any): Promise<boolean> {
     const left = budget.spent !== undefined && budget.monthlyLimit !== undefined ? Math.max(0, Number(budget.monthlyLimit) - Number(budget.spent)) : undefined
     next.meters.push({
       key: 'month',
-      label: new Date(await $.clock.now()).toLocaleDateString('en-US', { month: 'long' }),
+      label: new Date(await $.clock.now()).toLocaleDateString('en-US', { month: 'short' }),
       percent: budget.percentUsed!,
-      text: left !== undefined ? `${money(left, budget.currency)} left of ${money(budget.monthlyLimit, budget.currency)}` : `${budget.percentUsed}%`,
+      text: left !== undefined ? `${money(left, budget.currency)} left of ${moneyShort(budget.monthlyLimit, budget.currency)}` : `${budget.percentUsed}%`,
     })
   }
   // The forecast and the toasts need the month's spend and limit; they are quiet when they cannot be made
@@ -200,15 +262,20 @@ export const register: Register = on => {
   on('session.start', async ($, e, next) => {
     // An earlier version pinned a status line, which stays until replaced: clear it. The band is the one place the figures show.
     $.ui.status(undefined)
+    // The reading this session's last request left, if it has been open before: there before the first request
+    await restoreCache($).catch(() => {})
+    // What the session itself knows is at hand: draw it at once, and the app's figures when its tool has answered
+    await refresh($, false).catch(() => {})
     const hasApp = await refresh($).catch(() => false)
-    // At startup the app's usage tool may not have connected yet: try again every 10 seconds for a minute, so the month shows without waiting for a turn
+    // At startup the app's usage tool may not have connected yet: try again after 1, 2, 4, 8, 16 and 30 seconds, so the month shows without waiting for a turn
     if (!hasApp) {
-      let tries = 0
-      const retry = $.clock.every(10 * 1000, async () => {
-        tries++
-        const ok = await refresh($).catch(() => false)
-        if (ok || tries >= 6) retry.cancel()
-      })
+      const waits = [1, 2, 4, 8, 16, 30]
+      const retry = () => {
+        const wait = waits.shift()
+        if (wait === undefined) return
+        $.clock.after(wait * 1000, async () => { if (!(await refresh($).catch(() => false))) retry() })
+      }
+      retry()
     }
     // The month moves slowly: every five minutes is plenty
     $.clock.every(5 * 60 * 1000, () => refresh($).catch(() => {}))
@@ -221,6 +288,30 @@ export const register: Register = on => {
     return next(e)
   })
 
+  // Each request of the main conversation reads or writes its prompt cache: note when it was sent and what the response says of the entry.
+  // The response streams through untouched.
+  on('turn.step', async function* ($, e, next) {
+    if (e.agentId !== undefined) return yield* next(e)
+    const at = await $.clock.now()
+    const r = yield* next(e)
+    // No response, or one with no usage: the entry is as it was
+    if (!r.usage) return r
+    cache = cacheAfter(r.usage, at, cache)
+    $.ui.invalidate('ui.render')
+    tickCache($)
+    // Saved for the next time the session is opened, on a timer of its own so the response does not wait for the store
+    const reading = cache
+    $.clock.after(0, async () => {
+      try {
+        const key = await cacheKey($)
+        await (reading ? $.store.set(key, reading) : $.store.delete(key))
+      } catch {
+        // Not saved this time: the next request saves again
+      }
+    })
+    return r
+  })
+
   // Under the prompt, in the band: it is shared, so keep what other mods drew
   on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
     if (!band || e.props.hasSurvey) return next(e)
@@ -228,6 +319,7 @@ export const register: Register = on => {
     const { Box, Text } = $.ui.resolve(e)
     const theirs = await next(e)
     const color = toneColor(b.tone)
+    const cached = cache && cacheSegment(cache, await $.clock.now())
     const bar = (m: Meter) => (
       <Box key={m.key} flexDirection="row" columnGap={1} flexShrink={0} alignItems="center">
         <Text dimColor>{m.label}</Text>
@@ -252,8 +344,11 @@ export const register: Register = on => {
       <Box flexDirection="column">
         {theirs}
         <Box flexDirection="row" width="100%" columnGap={2} alignItems="center">
-          <Box key="left" flexDirection="row" flexGrow={1} width={0}>
-            {b.session && <Text dimColor color={b.faint ? 'inactive' : undefined} wrap="truncate-end">{b.session}</Text>}
+          <Box key="left" flexDirection="row" columnGap={1} flexGrow={1} width={0}>
+            {/* The cost is short and must stay whole: when the column is narrow the cache reading is what gets cut */}
+            {b.session && <Box key="cost" flexShrink={0}><Text dimColor color={b.faint ? 'inactive' : undefined}>{b.session}</Text></Box>}
+            {b.session && cached && <Text dimColor>·</Text>}
+            {cached && <Text color={cached.isLate ? 'yellow' : undefined} dimColor={!cached.isLate} wrap="truncate-end">{cached.text}</Text>}
           </Box>
           {middle.length > 0 && (
             <Box key="middle" flexDirection="row" columnGap={3} flexShrink={0} alignItems="center">
